@@ -8,17 +8,18 @@ function makeCtx(names) {
   const active = new Set()
   const listeners = new Map()
   let cleanup
+  let currentNames = [...names]
 
   const ctx = {
     tools: {
-      schemas: () => names.map((name) => ({ name })),
+      getAll: () => currentNames.map((name) => ({ name })),
       restrict: (filter) => {
         calls.push(filter)
-        active.add(filter)
+        active.add(JSON.stringify(filter))
         // Real restrict() emits tools/change; reproduce the synchronous echo.
         listeners.get('tools/change')?.()
         return () => {
-          active.delete(filter)
+          active.delete(JSON.stringify(filter))
           listeners.get('tools/change')?.()
         }
       },
@@ -33,10 +34,17 @@ function makeCtx(names) {
     },
   }
 
-  return { ctx, calls, active, listeners, cleanup: () => cleanup?.() }
+  return {
+    ctx,
+    calls,
+    active,
+    listeners,
+    setNames: (next) => { currentNames = [...next] },
+    cleanup: () => cleanup?.(),
+  }
 }
 
-test('off by default: denies every global tool, including billion-context', (t) => {
+test('off by default: uses an empty allowlist to hide every tool', (t) => {
   setBillionTools(false)
   const { ctx, calls, cleanup } = makeCtx([
     'acp_status',
@@ -54,25 +62,12 @@ test('off by default: denies every global tool, including billion-context', (t) 
 
   new ChatModeNoTools(ctx)
 
-  assert.deepEqual(calls, [{
-    deny: [
-      'acp_status',
-      'acp_cache',
-      'acp_read_original_image',
-      'compress',
-      'decompress',
-      'search_context',
-      'read',
-      'write',
-      'bash',
-      'web_search',
-    ],
-  }])
+  assert.deepEqual(calls, [{ allow: [] }])
 })
 
-test('on: denies everything except billion-context tools', (t) => {
+test('on: allows only the billion-context tools that are present', (t) => {
   setBillionTools(true)
-  const { ctx, calls, cleanup } = makeCtx([
+  const { ctx, calls, active, cleanup } = makeCtx([
     'acp_status',
     'compress',
     'read',
@@ -84,7 +79,8 @@ test('on: denies everything except billion-context tools', (t) => {
 
   new ChatModeNoTools(ctx)
 
-  assert.deepEqual(calls, [{ deny: ['read', 'write', 'bash', 'web_search'] }])
+  assert.deepEqual(calls, [{ allow: ['acp_status', 'compress'] }])
+  assert.equal(active.size, 1)
 })
 
 test('toggling lifts the old mask and applies the new one live', (t) => {
@@ -99,39 +95,54 @@ test('toggling lifts the old mask and applies the new one live', (t) => {
   t.after(() => setBillionTools(false))
 
   new ChatModeNoTools(ctx)
-  assert.deepEqual(calls.at(-1), { deny: ['acp_status', 'compress', 'read', 'write'] })
+  assert.deepEqual(calls.at(-1), { allow: [] })
   assert.equal(active.size, 1)
 
   setBillionTools(true)
-  assert.deepEqual(calls.at(-1), { deny: ['read', 'write'] })
+  assert.deepEqual(calls.at(-1), { allow: ['acp_status', 'compress'] })
   assert.equal(active.size, 1, 'the old restriction is lifted, not stacked')
 
   setBillionTools(false)
-  assert.deepEqual(calls.at(-1), { deny: ['acp_status', 'compress', 'read', 'write'] })
+  assert.deepEqual(calls.at(-1), { allow: [] })
   assert.equal(active.size, 1)
 })
 
-test('hides late registrations while the preference is off', (t) => {
+test('the empty allowlist keeps hiding late registrations without reapplying', (t) => {
   setBillionTools(false)
-  const { ctx, calls, listeners, cleanup } = makeCtx(['read'])
+  const { ctx, calls, listeners, setNames, cleanup } = makeCtx(['read'])
   t.after(cleanup)
 
   new ChatModeNoTools(ctx)
-  assert.deepEqual(calls.at(-1), { deny: ['read'] })
+  assert.deepEqual(calls, [{ allow: [] }])
 
-  ctx.tools.schemas = () => [{ name: 'read' }, { name: 'bash' }]
+  setNames(['read', 'bash'])
   listeners.get('tools/change')()
-  assert.deepEqual(calls.at(-1), { deny: ['read', 'bash'] })
+  assert.deepEqual(calls, [{ allow: [] }], 'an empty allowlist already hides every future tool')
 })
 
-test('does nothing when there are no global tools at all', (t) => {
+test('updates the allowlist when a billion-context tool registers late', (t) => {
+  setBillionTools(true)
+  const { ctx, calls, listeners, setNames, active, cleanup } = makeCtx(['compress', 'read'])
+  t.after(cleanup)
+  t.after(() => setBillionTools(false))
+
+  new ChatModeNoTools(ctx)
+  assert.deepEqual(calls.at(-1), { allow: ['compress'] })
+
+  setNames(['compress', 'acp_status', 'bash'])
+  listeners.get('tools/change')()
+  assert.deepEqual(calls.at(-1), { allow: ['acp_status', 'compress'] })
+  assert.equal(active.size, 1)
+})
+
+test('still registers the empty allowlist when there are no global tools', (t) => {
   setBillionTools(false)
   const { ctx, calls, cleanup } = makeCtx([])
   t.after(cleanup)
 
   new ChatModeNoTools(ctx)
 
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, [{ allow: [] }])
 })
 
 test('an enabled preference still hides everything when billion-context is absent', (t) => {
@@ -142,5 +153,5 @@ test('an enabled preference still hides everything when billion-context is absen
 
   new ChatModeNoTools(ctx)
 
-  assert.deepEqual(calls, [{ deny: ['read', 'write'] }])
+  assert.deepEqual(calls, [{ allow: [] }])
 })

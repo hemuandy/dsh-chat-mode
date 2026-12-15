@@ -13,6 +13,11 @@ test('package exposes the root host entry and the browser bundle', async () => {
   assert.equal(pkg.dsh.client.platform, 'web')
 })
 
+test('package declares the DSH 0.3 compatibility floor', async () => {
+  const pkg = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
+  assert.equal(pkg.engines.dsh, '^0.3.0-rc.2')
+})
+
 test('patch mounts an exact package-root Loader row for client discovery', async () => {
   const patch = await readFile(new URL('cordis.patch.yml', root), 'utf8')
   assert.match(
