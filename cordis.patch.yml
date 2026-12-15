@@ -2,8 +2,10 @@
 #
 # The preset mounts no tool plugins of its own, so there are no tools of its own.
 # Host-level plugins (shell, file access, IM, Blender, …) still register their
-# tools globally, so the `tool-filter` row below runs in this preset's scope and
-# hides every global tool. The `billionTools` preference decides whether the
+# tools globally, and providers such as the built-in CUA plugin can add tools in
+# the agent's own scope. The `tool-filter` row below runs in this preset's scope
+# and replaces its tool root, so it hides inherited tools AND agent-scoped ones
+# (including `cua_run_code`). The `billionTools` preference decides whether the
 # billion-context compression tools are the one exception.
 #
 # `prompt` registers the deployment persona prefix as a complete section. Its
@@ -27,7 +29,7 @@
       config:
         id: chat
         name: 聊天模式
-        description: 纯聊天模式：默认禁用所有工具，不能读写文件，只保留最简系统提示词；可在设置中启用 billion-context 压缩工具并修改提示词。
+        description: 纯聊天模式：默认禁用所有工具（含内置 CUA），不能读写文件，只保留最简系统提示词；可在设置中启用 billion-context 压缩工具并修改提示词。
         order: 5
         plugins:
           - id: tool-filter

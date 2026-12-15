@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-chat-mode",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
   "description": "A chat-only agent preset with an editable minimal prompt, no file access, and a settings page for optional billion-context compression tools.",
@@ -20,7 +20,8 @@
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
-    "./prompt": "./lib/prompt.js"
+    "./prompt": "./lib/prompt.js",
+    "./test-agent-tool": "./test-agent-tool.js"
   },
   "files": [
     "index.js",
@@ -33,7 +34,8 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "test-agent-tool.js"
   ],
   "engines": {
     "dsh": "^0.3.0-rc.2"

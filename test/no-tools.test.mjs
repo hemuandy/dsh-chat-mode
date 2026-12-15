@@ -1,157 +1,173 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import ChatModeNoTools from '../lib/no-tools.js'
+import ChatModeNoTools, { ChatModeToolRoot, isBillionContext } from '../lib/no-tools.js'
 import { setBillionTools } from '../lib/settings-store.js'
 
-function makeCtx(names) {
-  const calls = []
-  const active = new Set()
-  const listeners = new Map()
-  let cleanup
-  let currentNames = [...names]
+function makeCtx(globalNames, agentNames = []) {
+  let roots = 0
+  let currentRoot
+  let currentGlobal = [...globalNames]
+  let currentAgent = [...agentNames]
+  const cleanups = []
+  const events = []
 
   const ctx = {
     tools: {
-      getAll: () => currentNames.map((name) => ({ name })),
-      restrict: (filter) => {
-        calls.push(filter)
-        active.add(JSON.stringify(filter))
-        // Real restrict() emits tools/change; reproduce the synchronous echo.
-        listeners.get('tools/change')?.()
+      setRoot(root) {
+        roots += 1
+        currentRoot = root
+        const removeInclusion = root.include({
+          get: (name) => {
+            const names = [...currentGlobal, ...currentAgent]
+            return names.includes(name) ? { name } : undefined
+          },
+          getAll: () => [...currentGlobal, ...currentAgent].map((name) => ({ name })),
+        })
         return () => {
-          active.delete(JSON.stringify(filter))
-          listeners.get('tools/change')?.()
+          removeInclusion()
+          if (currentRoot === root) currentRoot = undefined
         }
       },
     },
-    on: (event, listener) => {
-      listeners.set(event, listener)
-      return () => listeners.delete(event)
-    },
+    emit: (event) => events.push(event),
     effect: (factory) => {
-      cleanup = factory()
-      return () => cleanup?.()
+      cleanups.push(factory())
     },
   }
 
   return {
     ctx,
-    calls,
-    active,
-    listeners,
-    setNames: (next) => { currentNames = [...next] },
-    cleanup: () => cleanup?.(),
+    events,
+    root: () => currentRoot,
+    roots: () => roots,
+    setGlobalNames: (next) => { currentGlobal = [...next] },
+    setAgentNames: (next) => { currentAgent = [...next] },
+    cleanup: () => {
+      for (const dispose of cleanups.reverse()) dispose?.()
+      cleanups.length = 0
+    },
   }
 }
 
-test('off by default: uses an empty allowlist to hide every tool', (t) => {
-  setBillionTools(false)
-  const { ctx, calls, cleanup } = makeCtx([
-    'acp_status',
-    'acp_cache',
-    'acp_read_original_image',
-    'compress',
-    'decompress',
-    'search_context',
-    'read',
-    'write',
-    'bash',
-    'web_search',
-  ])
-  t.after(cleanup)
+const namesOf = (root, scope) => root.getAll(scope).map((tool) => tool.name)
 
-  new ChatModeNoTools(ctx)
-
-  assert.deepEqual(calls, [{ allow: [] }])
+test('isBillionContext recognizes only billion-context tool names', () => {
+  for (const name of ['acp_status', 'acp_cache', 'acp_read_original_image', 'compress', 'decompress', 'search_context']) {
+    assert.equal(isBillionContext(name), true, name)
+  }
+  for (const name of ['read', 'write', 'cua_run_code', 'run_code', 'web_search', 'acp', 'compress2']) {
+    assert.equal(isBillionContext(name), false, name)
+  }
 })
 
-test('on: allows only the billion-context tools that are present', (t) => {
+test('off by default: the preset root hides every global and agent-scoped tool', (t) => {
+  setBillionTools(false)
+  const fake = makeCtx(
+    ['acp_status', 'compress', 'read', 'write', 'bash'],
+    ['cua_run_code', 'workflow'],
+  )
+  t.after(fake.cleanup)
+
+  new ChatModeNoTools(fake.ctx)
+
+  assert.equal(fake.roots(), 1)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), [])
+  assert.equal(fake.root().get('cua_run_code', 'chat-agent'), undefined)
+  assert.equal(fake.root().get('acp_status', 'chat-agent'), undefined)
+})
+
+test('on: allows only billion-context tools and still hides CUA agent-scoped tools', (t) => {
   setBillionTools(true)
-  const { ctx, calls, active, cleanup } = makeCtx([
-    'acp_status',
-    'compress',
-    'read',
-    'write',
-    'bash',
-    'web_search',
-  ])
-  t.after(cleanup)
-
-  new ChatModeNoTools(ctx)
-
-  assert.deepEqual(calls, [{ allow: ['acp_status', 'compress'] }])
-  assert.equal(active.size, 1)
-})
-
-test('toggling lifts the old mask and applies the new one live', (t) => {
-  setBillionTools(false)
-  const { ctx, calls, active, cleanup } = makeCtx([
-    'acp_status',
-    'compress',
-    'read',
-    'write',
-  ])
-  t.after(cleanup)
+  const fake = makeCtx(
+    ['acp_status', 'acp_cache', 'compress', 'decompress', 'search_context', 'read', 'bash'],
+    ['cua_run_code', 'workflow'],
+  )
+  t.after(fake.cleanup)
   t.after(() => setBillionTools(false))
 
-  new ChatModeNoTools(ctx)
-  assert.deepEqual(calls.at(-1), { allow: [] })
-  assert.equal(active.size, 1)
+  new ChatModeNoTools(fake.ctx)
 
-  setBillionTools(true)
-  assert.deepEqual(calls.at(-1), { allow: ['acp_status', 'compress'] })
-  assert.equal(active.size, 1, 'the old restriction is lifted, not stacked')
-
-  setBillionTools(false)
-  assert.deepEqual(calls.at(-1), { allow: [] })
-  assert.equal(active.size, 1)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), [
+    'acp_status', 'acp_cache', 'compress', 'decompress', 'search_context',
+  ])
+  assert.equal(fake.root().get('cua_run_code', 'chat-agent'), undefined)
+  assert.equal(fake.root().get('workflow', 'chat-agent'), undefined)
+  assert.equal(fake.root().get('read', 'chat-agent'), undefined)
+  assert.equal(fake.root().get('acp_status', 'chat-agent')?.name, 'acp_status')
 })
 
-test('the empty allowlist keeps hiding late registrations without reapplying', (t) => {
+test('toggling the preference updates the same root live without re-selecting it', (t) => {
   setBillionTools(false)
-  const { ctx, calls, listeners, setNames, cleanup } = makeCtx(['read'])
-  t.after(cleanup)
-
-  new ChatModeNoTools(ctx)
-  assert.deepEqual(calls, [{ allow: [] }])
-
-  setNames(['read', 'bash'])
-  listeners.get('tools/change')()
-  assert.deepEqual(calls, [{ allow: [] }], 'an empty allowlist already hides every future tool')
-})
-
-test('updates the allowlist when a billion-context tool registers late', (t) => {
-  setBillionTools(true)
-  const { ctx, calls, listeners, setNames, active, cleanup } = makeCtx(['compress', 'read'])
-  t.after(cleanup)
+  const fake = makeCtx(['acp_status', 'compress', 'read'], ['cua_run_code'])
+  t.after(fake.cleanup)
   t.after(() => setBillionTools(false))
 
-  new ChatModeNoTools(ctx)
-  assert.deepEqual(calls.at(-1), { allow: ['compress'] })
+  new ChatModeNoTools(fake.ctx)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), [])
 
-  setNames(['compress', 'acp_status', 'bash'])
-  listeners.get('tools/change')()
-  assert.deepEqual(calls.at(-1), { allow: ['acp_status', 'compress'] })
-  assert.equal(active.size, 1)
+  setBillionTools(true)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), ['acp_status', 'compress'])
+  assert.equal(fake.root().get('cua_run_code', 'chat-agent'), undefined)
+  assert.equal(fake.roots(), 1)
+  assert.equal(fake.events.length, 1)
+
+  setBillionTools(false)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), [])
+  assert.equal(fake.roots(), 1)
+  assert.equal(fake.events.length, 2)
+  assert.equal(fake.events.every((event) => event === 'tools/change'), true)
 })
 
-test('still registers the empty allowlist when there are no global tools', (t) => {
+test('late global and agent-scoped registrations are filtered by default', (t) => {
   setBillionTools(false)
-  const { ctx, calls, cleanup } = makeCtx([])
-  t.after(cleanup)
+  const fake = makeCtx(['read'], [])
+  t.after(fake.cleanup)
 
-  new ChatModeNoTools(ctx)
+  new ChatModeNoTools(fake.ctx)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), [])
 
-  assert.deepEqual(calls, [{ allow: [] }])
+  fake.setGlobalNames(['read', 'bash'])
+  fake.setAgentNames(['cua_run_code'])
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), [])
+  assert.equal(fake.roots(), 1)
+})
+
+test('with billion-context on, late agent-scoped tools stay hidden and billion tools appear', (t) => {
+  setBillionTools(true)
+  const fake = makeCtx(['compress'], [])
+  t.after(fake.cleanup)
+  t.after(() => setBillionTools(false))
+
+  new ChatModeNoTools(fake.ctx)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), ['compress'])
+
+  fake.setGlobalNames(['compress', 'read'])
+  fake.setAgentNames(['cua_run_code'])
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), ['compress'])
+
+  fake.setGlobalNames(['compress', 'acp_status', 'bash'])
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), ['compress', 'acp_status'])
 })
 
 test('an enabled preference still hides everything when billion-context is absent', (t) => {
   setBillionTools(true)
-  const { ctx, calls, cleanup } = makeCtx(['read', 'write'])
-  t.after(cleanup)
+  const fake = makeCtx(['read', 'write'], ['cua_run_code'])
+  t.after(fake.cleanup)
   t.after(() => setBillionTools(false))
 
-  new ChatModeNoTools(ctx)
+  new ChatModeNoTools(fake.ctx)
+  assert.deepEqual(namesOf(fake.root(), 'chat-agent'), [])
+})
 
-  assert.deepEqual(calls, [{ allow: [] }])
+test('the root only exposes its filtered view even if it is inspected directly', () => {
+  setBillionTools(false)
+  const root = new ChatModeToolRoot()
+  const remove = root.include({
+    get: (name) => ({ name }),
+    getAll: () => [{ name: 'cua_run_code' }, { name: 'acp_status' }],
+  })
+  assert.deepEqual(root.getAll('agent'), [])
+  assert.equal(root.get('cua_run_code', 'agent'), undefined)
+  remove()
+  assert.deepEqual(root.getAll('agent'), [])
 })
